@@ -1,0 +1,14 @@
+[package]
+name = "walkdir"
+version = "0.1.2"
+description = "Recursive directory walking"
+license = "MIT"
+repository = "https://github.com/supax0/walkdir"
+
+[package.names]
+ar = "تجوال_المجلدات"
+
+[dependencies]
+
+[lib]
+path = "src/walkdir.sn"
