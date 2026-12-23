@@ -1,0 +1,235 @@
+// Walking and copying directory trees. The trees are those of
+// src/tests/recursive.rs in BurntSushi/walkdir 2.5.0 (empty, one_dir,
+// one_file, many_mixed, nested, siblings, sym_dir_nofollow and broken links);
+// here the root itself is not listed and its children are at depth 0.
+import std.debug.assert;
+import std.debug.location;
+import std.env.environment;
+import std.fs.directory;
+@@cfg(target_family = "unix")
+import std.fs.links;
+import std.fs.mutation;
+import std.fs.path;
+import std.fs.read_file;
+import std.fs.write_file;
+import std.process.panic;
+import std.text.from_bytes;
+import walkdir.walk;
+
+// A fresh empty directory of this test under the build output.
+def fresh(name: string): string {
+    let base: mutable string = "build";
+    match get_environment_variable(&"SUPAX_MANIFEST_DIR") with
+    | result.ok(option.some(root)) -> { base := join(&root, &"build"); }
+    | _ -> { };
+    let parent: string = join(&base, &"walkdir-tests");
+    let path: string = join(&parent, &name);
+    must(remove_tree_if_there(&path));
+    must(create_dir_all(&path));
+    return path;
+}
+
+def remove_tree_if_there(path: &string): result int, int {
+    match try_exists(path) with
+    | result.ok(true) -> { return remove_tree(path); }
+    | result.ok(false) -> { return result.ok(0); }
+    | result.err(error) -> { return result.err(error); };
+}
+
+@@track_caller
+def must(outcome: result int, int, _place: source_location): unit {
+    match outcome with | result.ok(_) -> { } | result.err(_) -> { panic("a file operation failed"); };
+}
+
+def write(root: &string, name: string, content: string): unit {
+    must(write_file(&join(root, &name), &content));
+}
+
+def folder(root: &string, name: string): unit { must(create_dir_all(&join(root, &name))); }
+
+@@track_caller
+def walked(root: &string, _place: source_location): vector walk_entry {
+    match walk(root) with
+    | result.ok(entries) -> { return entries; }
+    | result.err(_) -> { panic("the walk failed"); };
+}
+
+// The entry with this name under the root is listed once, with this depth, and
+// this kind: d a directory, f a file, l a link.
+@@track_caller
+def lists(entries: &vector walk_entry, root: &string, name: string, depth: uint, kind: string, _place: source_location): unit {
+    let path: string = join(root, &name);
+    let seen: mutable int = 0;
+    for entry in entries {
+        if (entry.المسار == path) {
+            seen := seen + 1;
+            assert(entry.العمق == depth);
+            match entry.النوع with
+            | directory_entry_type.file -> { assert(kind == "f"); }
+            | directory_entry_type.directory -> { assert(kind == "d"); }
+            | directory_entry_type.symlink -> { assert(kind == "l"); }
+            | directory_entry_type.other -> { assert(false); };
+        };
+    };
+    assert(seen == 1);
+}
+
+@@test
+def an_empty_directory_has_no_entries(): unit {
+    let root: string = fresh("empty");
+    assert(length(walked(&root)) == 0);
+}
+
+@@test
+def one_directory_and_one_file(): unit {
+    let root: string = fresh("one");
+    folder(&root, "foo");
+    write(&root, "foo/a", "");
+    let entries: vector walk_entry = walked(&root);
+    assert(length(entries) == 2);
+    lists(&entries, &root, "foo", 0, "d");
+    lists(&entries, &root, "foo/a", 1, "f");
+    // A directory comes before what it holds.
+    assert(entries[0].العمق == 0 && entries[1].العمق == 1);
+}
+
+@@test
+def many_mixed(): unit {
+    let root: string = fresh("many");
+    folder(&root, "foo/a"); folder(&root, "foo/c"); folder(&root, "foo/e");
+    write(&root, "foo/b", ""); write(&root, "foo/d", ""); write(&root, "foo/f", "");
+    let entries: vector walk_entry = walked(&root);
+    assert(length(entries) == 7);
+    let names: vector string = ["a", "b", "c", "d", "e", "f"];
+    lists(&entries, &root, "foo", 0, "d");
+    for i in 0..6 {
+        let kind: mutable string = "f";
+        if (i % 2 == 0) { kind := "d"; };
+        lists(&entries, &root, join(&"foo", &names[i as uint]), 1, kind);
+    };
+}
+
+@@test
+def a_deep_nest(): unit {
+    let root: string = fresh("nested");
+    // 26 levels, as in the nested test.
+    let deep: mutable string = "a";
+    for i in 1..26 {
+        let letter: vector u8 = [(0x61 + i) as u8];
+        deep := join(&deep, &from_bytes(&letter));
+    };
+    folder(&root, copy_text(&deep));
+    let entries: vector walk_entry = walked(&root);
+    assert(length(entries) == 26);
+    lists(&entries, &root, copy_text(&deep), 25, "d");
+    for i in 0..26 { assert(entries[i as uint].العمق == i as uint); };
+}
+
+@@test
+def siblings(): unit {
+    let root: string = fresh("siblings");
+    folder(&root, "foo"); folder(&root, "bar");
+    write(&root, "foo/a", ""); write(&root, "foo/b", ""); write(&root, "bar/a", ""); write(&root, "bar/b", "");
+    let entries: vector walk_entry = walked(&root);
+    assert(length(entries) == 6);
+    lists(&entries, &root, "foo", 0, "d");
+    lists(&entries, &root, "bar", 0, "d");
+    lists(&entries, &root, "foo/a", 1, "f");
+    lists(&entries, &root, "bar/b", 1, "f");
+    // The entries of one directory are not mixed with those of another.
+    assert(entries[0].العمق == 0 && entries[1].العمق == 1 && entries[2].العمق == 1);
+    assert(entries[3].العمق == 0 && entries[4].العمق == 1 && entries[5].العمق == 1);
+}
+
+@@test
+def a_missing_or_plain_root_is_an_error(): unit {
+    let root: string = fresh("roots");
+    write(&root, "plain", "x");
+    match walk(&join(&root, &"missing")) with | result.ok(_) -> { assert(false); } | result.err(_) -> { };
+    match walk(&join(&root, &"plain")) with | result.ok(_) -> { assert(false); } | result.err(_) -> { };
+}
+
+@@test
+def names_in_any_script(): unit {
+    let root: string = fresh("names");
+    folder(&root, "مجلد");
+    write(&root, "مجلد/ملف 1.txt", "x");
+    let entries: vector walk_entry = walked(&root);
+    assert(length(entries) == 2);
+    lists(&entries, &root, "مجلد/ملف 1.txt", 1, "f");
+}
+
+@@track_caller
+def holds(root: &string, name: string, content: string, _place: source_location): unit {
+    match read_file(&join(root, &name)) with
+    | result.ok(text) -> { assert(text == content); }
+    | result.err(_) -> { assert(false); };
+}
+
+@@test
+def a_tree_is_copied_with_its_contents(): unit {
+    let root: string = fresh("copy");
+    folder(&root, "from/sub/empty");
+    write(&root, "from/a", "alpha"); write(&root, "from/sub/b", "be"); write(&root, "from/sub/none", "");
+    // Intermediate directories of the destination are created.
+    match copy_tree(&join(&root, &"from"), &join(&root, &"to/deep")) with
+    | result.ok(bytes) -> { assert(bytes == 7); }
+    | result.err(_) -> { assert(false); };
+    holds(&root, "to/deep/a", "alpha");
+    holds(&root, "to/deep/sub/b", "be");
+    holds(&root, "to/deep/sub/none", "");
+    assert(length(walked(&join(&root, &"to/deep"))) == 5);
+    // The source is unchanged.
+    assert(length(walked(&join(&root, &"from"))) == 5);
+    // One file is a tree too.
+    match copy_tree(&join(&root, &"from/a"), &join(&root, &"copy-of-a")) with
+    | result.ok(bytes) -> { assert(bytes == 5); }
+    | result.err(_) -> { assert(false); };
+    holds(&root, "copy-of-a", "alpha");
+}
+
+@@track_caller
+def copy_fails(source: &string, target: &string, expected: int, _place: source_location): unit {
+    match copy_tree(source, target) with
+    | result.ok(_) -> { assert(false); }
+    | result.err(error) -> { assert(error == expected); };
+}
+
+@@test
+def a_tree_is_not_copied_into_itself(): unit {
+    let root: string = fresh("self");
+    folder(&root, "from/sub");
+    write(&root, "from/a", "alpha");
+    let source: string = join(&root, &"from");
+    copy_fails(&source, &source, -22);
+    copy_fails(&source, &join(&source, &"sub/copy"), -22);
+    copy_fails(&source, &join(&source, &"./sub/../new"), -22);
+    copy_fails(&"/", &"/tmp/copy", -22);
+    copy_fails(&".", &"copy", -22);
+    // Nothing was written, and a name that only starts the same is no child.
+    assert(length(walked(&source)) == 2);
+    holds(&root, "from/a", "alpha");
+    match copy_tree(&source, &join(&root, &"from-copy")) with | result.ok(_) -> { } | result.err(_) -> { assert(false); };
+    holds(&root, "from-copy/a", "alpha");
+    copy_fails(&join(&root, &"missing"), &join(&root, &"x"), -2);
+}
+
+@@test
+@@cfg(target_family = "unix")
+def links_are_listed_and_not_followed(): unit {
+    let root: string = fresh("links");
+    folder(&root, "a"); write(&root, "a/zzz", "z");
+    match symlink(&"a", &join(&root, &"a-link")) with | result.ok(_) -> { } | result.err(_) -> { assert(false); };
+    match symlink(&"nowhere", &join(&root, &"broken")) with | result.ok(_) -> { } | result.err(_) -> { assert(false); };
+    // A link to its own directory would never end if it were followed.
+    match symlink(&"..", &join(&root, &"a/loop")) with | result.ok(_) -> { } | result.err(_) -> { assert(false); };
+    let entries: vector walk_entry = walked(&root);
+    assert(length(entries) == 5);
+    lists(&entries, &root, "a", 0, "d");
+    lists(&entries, &root, "a-link", 0, "l");
+    lists(&entries, &root, "broken", 0, "l");
+    lists(&entries, &root, "a/loop", 1, "l");
+    lists(&entries, &root, "a/zzz", 1, "f");
+    // A copy refuses a link instead of copying its target.
+    copy_fails(&root, &fresh("links-copy"), -95);
+}
