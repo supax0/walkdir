@@ -1,7 +1,7 @@
 // Walking a directory tree: create nested directories, list every entry under the root,
 // then remove the whole tree.
-import std.io.println;
-import std.text.number;
+import std.io.stdio.println;
+import std.string.number;
 import walkdir.walk;
 import std.fs.mutation;
 

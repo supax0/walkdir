@@ -1,6 +1,6 @@
 // Searching a directory recursively: walk the tree and find the file in a subdirectory.
-import std.io.println;
-import std.text.number;
+import std.io.stdio.println;
+import std.string.number;
 import std.fs.write_file;
 import walkdir.walk;
 import std.fs.mutation;

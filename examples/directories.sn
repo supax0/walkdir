@@ -1,6 +1,6 @@
 // Creating nested directories, listing and walking them, then removing the tree.
-import std.io.println;
-import std.text.number;
+import std.io.stdio.println;
+import std.string.number;
 import walkdir.walk;
 import std.fs.mutation;
 import std.fs.directory;
